@@ -47,31 +47,6 @@ namespace TrayHider
                 LogException("未处理异常", e.ExceptionObject as Exception);
             };
 
-            if (args.Length > 0)
-            {
-                switch (args[0].ToLowerInvariant())
-                {
-                    case "--selftest": return SelfTest.Run();
-                    case "--about": return ShowAbout();
-                    case "--hotkey": return ShowHotkey();
-                    case "--winrules": return ShowWindowRules();
-                    case "--hotkey-test": return Cli.RunHotkeyTest();
-                    case "--win10-probe": return Cli.RunWin10Probe();
-                    case "--list": return Cli.RunList(args);
-                    case "--hide": return Cli.RunHide(args, true);
-                    case "--show": return Cli.RunHide(args, false);
-                    case "--restore-all": return Cli.RunRestoreAll();
-                    case "--restore-hidden-windows": return Cli.RunRestoreHiddenWindows();
-                    case "--export-diagnostics": return Cli.RunExportDiagnostics();
-                    case "--help":
-                    case "-h":
-                    case "/?": return Cli.RunHelp();
-                    default:
-                        Console.WriteLine("未知参数: " + args[0]);
-                        return Cli.RunHelp();
-                }
-            }
-
             bool elevatedRestart = args.Length > 0 &&
                 string.Equals(args[0], Elevation.RestartArg, StringComparison.OrdinalIgnoreCase);
             bool bootStart = args.Length > 0 &&
@@ -88,7 +63,9 @@ namespace TrayHider
             }
             using (single)
             {
-                if (elevatedRestart || bootStart) return RunMain(bootStart);   // 内部参数，不进 CLI 分发
+                // 内部参数（提权重启 / 开机启动）必须在 CLI 分发之前处理，
+                // 否则会掉进 switch 的 default 分支打印"未知参数"然后退出
+                if (elevatedRestart || bootStart) return RunMain(bootStart);
 
                 if (args.Length > 0)
                 {

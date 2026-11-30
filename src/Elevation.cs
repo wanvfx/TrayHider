@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -22,27 +23,48 @@ namespace TrayHider
         /// <summary>内部参数：开机启动项拉起的标记，用来区分「开机启动」和用户手动双击。</summary>
         public const string BootArg = "--boot-start";
 
-        /// <summary>当前进程是否已经提权（令牌完整性级别 ≥ High）。</summary>
+        // 令牌完整性级别：WindowsIdentity.Groups 会把 S-1-16-* 过滤掉，
+        // 只能读 TokenInformation 的 TokenIntegrityLevel（实测提权进程的 Groups 里没有它）。
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
+                                                       IntPtr tokenInformation, int tokenInformationLength,
+                                                       out int returnLength);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool ConvertSidToStringSid(IntPtr sid, out string sidString);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+
+        private const uint TOKEN_QUERY = 0x0008;
+        private const int TOKEN_INTEGRITY_LEVEL = 25;   // TokenIntegrityLevel
+
+        /// <summary>当前进程是否已经提权（完整性级别 ≥ High）。</summary>
         public static bool IsElevated
         {
             get
             {
+                IntPtr token;
+                if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out token)) return false;
                 try
                 {
-                    using (var id = WindowsIdentity.GetCurrent())
+                    int need = 0;
+                    GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, IntPtr.Zero, 0, out need);
+                    if (need <= 0) return false;
+                    IntPtr buf = Marshal.AllocHGlobal(need);
+                    try
                     {
-                        foreach (var g in id.Groups)
-                        {
-                            string v = g.Value;
-                            if (v == null || !v.StartsWith("S-1-16-", StringComparison.Ordinal)) continue;
-                            int level;
-                            if (int.TryParse(v.Substring(v.LastIndexOf('-') + 1), out level))
-                                return level >= 12288;   // 12288=High，16384=System
-                        }
+                        if (!GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, buf, need, out need)) return false;
+                        IntPtr sid = Marshal.ReadIntPtr(buf);   // TOKEN_MANDATORY_LABEL.Sid
+                        string s;
+                        if (!ConvertSidToStringSid(sid, out s)) return false;
+                        int dash = s.LastIndexOf('-');
+                        int level;
+                        return dash >= 0 && int.TryParse(s.Substring(dash + 1), out level) && level >= 12288;
                     }
+                    finally { Marshal.FreeHGlobal(buf); }
                 }
-                catch { }
-                return false;
+                finally { CloseHandle(token); }
             }
         }
 
@@ -57,19 +79,46 @@ namespace TrayHider
             {
                 try
                 {
-                    using (var id = WindowsIdentity.GetCurrent())
-                    {
-                        foreach (var g in id.Groups)
-                        {
-                            if (g == null) continue;
-                            // 本地内置管理员组的 SID；过滤令牌里它是「仅拒绝」组，所以只能查 SID
-                            if (string.Equals(g.Value, "S-1-5-32-544", StringComparison.Ordinal)) return true;
-                        }
-                    }
+                    // 注意：WindowsIdentity.Groups 会滤掉「仅用于拒绝」的组，而管理员的过滤令牌里
+                    // BUILTIN\Administrators 正是仅拒绝组，所以必须直接读令牌的 TokenGroups。
+                    return TokenHasSid("S-1-5-32-544");
                 }
                 catch { }
                 return false;
             }
+        }
+
+        private const int TOKEN_GROUPS = 2;   // TokenGroups（含"仅用于拒绝"的组）
+
+        /// <summary>当前进程的令牌里是否包含指定 SID（不受 deny-only 过滤影响）。</summary>
+        private static bool TokenHasSid(string sidValue)
+        {
+            IntPtr token;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out token)) return false;
+            try
+            {
+                int need = 0;
+                GetTokenInformation(token, TOKEN_GROUPS, IntPtr.Zero, 0, out need);
+                if (need <= 0) return false;
+                IntPtr buf = Marshal.AllocHGlobal(need);
+                try
+                {
+                    if (!GetTokenInformation(token, TOKEN_GROUPS, buf, need, out need)) return false;
+                    int count = Marshal.ReadInt32(buf);                  // TOKEN_GROUPS.GroupCount
+                    IntPtr p = IntPtr.Add(buf, IntPtr.Size);             // 之后是 SID_AND_ATTRIBUTES 数组
+                    for (int i = 0; i < count; i++)
+                    {
+                        IntPtr sid = Marshal.ReadIntPtr(p);              // SID_AND_ATTRIBUTES.Sid
+                        string s;
+                        if (ConvertSidToStringSid(sid, out s) &&
+                            string.Equals(s, sidValue, StringComparison.Ordinal)) return true;
+                        p = IntPtr.Add(p, IntPtr.Size * 2);               // 跳过 Sid + Attributes
+                    }
+                    return false;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { CloseHandle(token); }
         }
 
         /// <summary>
