@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -47,12 +48,10 @@ namespace TrayHider
                 LogException("未处理异常", e.ExceptionObject as Exception);
             };
 
-            bool elevatedRestart = args.Length > 0 &&
-                string.Equals(args[0], Elevation.RestartArg, StringComparison.OrdinalIgnoreCase);
-            bool bootStart = args.Length > 0 &&
-                string.Equals(args[0], Elevation.BootArg, StringComparison.OrdinalIgnoreCase);
-            bool dropElevation = args.Length > 0 &&
-                string.Equals(args[0], Elevation.DropArg, StringComparison.OrdinalIgnoreCase);
+            // 内部参数可能同时出现（例如提权重启时带上 --boot-start），所以遍历全部参数判断
+            bool elevatedRestart = args.Any(a => string.Equals(a, Elevation.RestartArg, StringComparison.OrdinalIgnoreCase));
+            bool bootStart = args.Any(a => string.Equals(a, Elevation.BootArg, StringComparison.OrdinalIgnoreCase));
+            bool dropElevation = args.Any(a => string.Equals(a, Elevation.DropArg, StringComparison.OrdinalIgnoreCase));
 
             // 降权：先让任务计划程序以普通权限把新实例拉起来（它会等互斥体），再退出当前提权实例。
             // 必须在拿互斥体之前处理，否则新实例会被自己挡住。

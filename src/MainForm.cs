@@ -441,7 +441,8 @@ namespace TrayHider
             {
                 if (Elevation.IsElevated) { RestartAsNormal(); return; }
                 statusLabel.Text = "正在请求管理员权限…";
-                if (Elevation.TryRestartElevated(Elevation.RestartArg, delegate(string err)
+                string reArgs = Elevation.RestartArg + (bootStarted ? " " + Elevation.BootArg : "");
+                if (Elevation.TryRestartElevated(reArgs, delegate(string err)
                 {
                     blockLog.Add(BlockRecord.Make("窗口规则", "提权重启", "", "提权", false,
                         "以管理员身份重新启动失败：" + err, -1, ""));
@@ -579,7 +580,9 @@ namespace TrayHider
             {
                 if (Elevation.CanAutoElevate())
                 {
-                    if (Elevation.TryRestartElevated(Elevation.RestartArg, delegate(string err)
+                    // 保留 --boot-start：提权后的新实例仍要按「开机隐藏到托盘」处理
+                    string reArgs = Elevation.RestartArg + " " + Elevation.BootArg;
+                    if (Elevation.TryRestartElevated(reArgs, delegate(string err)
                     {
                         LogAutoElevate("自动提权重启失败（" + err + "），本次以普通权限运行");
                     }))
