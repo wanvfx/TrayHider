@@ -51,6 +51,20 @@ namespace TrayHider
                 string.Equals(args[0], Elevation.RestartArg, StringComparison.OrdinalIgnoreCase);
             bool bootStart = args.Length > 0 &&
                 string.Equals(args[0], Elevation.BootArg, StringComparison.OrdinalIgnoreCase);
+            bool dropElevation = args.Length > 0 &&
+                string.Equals(args[0], Elevation.DropArg, StringComparison.OrdinalIgnoreCase);
+
+            // 降权：先让任务计划程序以普通权限把新实例拉起来（它会等互斥体），再退出当前提权实例。
+            // 必须在拿互斥体之前处理，否则新实例会被自己挡住。
+            if (dropElevation)
+            {
+                // 命令行降权：取消「下次开机自动提权」，尝试以普通权限拉起新实例
+                var s = SettingsStore.Load();
+                s.AutoElevateOnStart = false;
+                SettingsStore.Save(s);
+                try { Elevation.TryStartNormal(); } catch { }
+                return 0;
+            }
 
             // 提权重启时，旧实例可能还占着单实例互斥体（正在退出），等一等再进。
             Mutex single = AcquireSingleInstance(elevatedRestart ? TimeSpan.FromSeconds(15) : TimeSpan.Zero);

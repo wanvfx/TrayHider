@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows.Forms;
@@ -23,8 +24,14 @@ namespace TrayHider
         /// <summary>内部参数：开机启动项拉起的标记，用来区分「开机启动」和用户手动双击。</summary>
         public const string BootArg = "--boot-start";
 
+        /// <summary>内部参数：命令行的「降权并以普通身份重启」入口。</summary>
+        public const string DropArg = "--drop-elevation";
+
         // 令牌完整性级别：WindowsIdentity.Groups 会把 S-1-16-* 过滤掉，
         // 只能读 TokenInformation 的 TokenIntegrityLevel（实测提权进程的 Groups 里没有它）。
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr attributes,
+            int type, int impersonation, out IntPtr duplicate);
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
         [DllImport("advapi32.dll", SetLastError = true)]
@@ -37,6 +44,7 @@ namespace TrayHider
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
 
         private const uint TOKEN_QUERY = 0x0008;
+        private const uint TOKEN_DUPLICATE = 0x0002;
         private const int TOKEN_INTEGRITY_LEVEL = 25;   // TokenIntegrityLevel
 
         /// <summary>当前进程是否已经提权（完整性级别 ≥ High）。</summary>
@@ -147,6 +155,125 @@ namespace TrayHider
         public static bool CanAutoElevate()
         {
             return !IsElevated && IsAdmin && CanElevateSilently();
+        }
+
+        /// <summary>
+        /// 从管理员身份切回普通权限。直接 CreateProcess（含 explorer / ShellExecute）都会继承
+        /// 当前进程的高完整性令牌、降不下来，所以用「任务计划程序」：显式指定
+        /// &lt;RunLevel&gt;LeastPrivilege&lt;/RunLevel&gt;（schtasks /rl LIMITED 不写这个元素，实测无效），
+        /// 由它去跑一个不含空格的 .cmd，再由 .cmd 以中等完整性拉起本程序。
+        /// </summary>
+        public static void DropElevationAndRestart()
+        {
+            const string task = "TrayHiderDropAdmin";
+            string scriptPath = Path.Combine("C:", "Temp", "th_drop.cmd");
+            string xmlPath = Path.Combine("C:", "Temp", "th_drop_task.xml");
+            string quotedPath = "\"" + Application.ExecutablePath + "\"";
+            File.WriteAllText(scriptPath,
+                "start \"\" " + quotedPath + " " + RestartArg + Environment.NewLine, Encoding.ASCII);
+
+            string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+            string xml =
+                "<?xml version=\"1.0\" encoding=\"UTF-16\"?>" + Environment.NewLine +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" + Environment.NewLine +
+                "  <RegistrationInfo><Author>TrayHider</Author>" +
+                "<Description>降权启动 TrayHider</Description></RegistrationInfo>" + Environment.NewLine +
+                "  <Principals><Principal id=\"Author\">" +
+                "<UserId>" + sid + "</UserId>" +
+                "<LogonType>InteractiveToken</LogonType>" +
+                "<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" + Environment.NewLine +
+                "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" +
+                "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+                "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><Enabled>true</Enabled></Settings>" + Environment.NewLine +
+                "  <Triggers><TimeTrigger>" +
+                "<StartBoundary>2000-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers>" + Environment.NewLine +
+                "  <Actions Context=\"Author\"><Exec><Command>" + scriptPath + "</Command></Exec></Actions>" + Environment.NewLine +
+                "</Task>" + Environment.NewLine;
+            File.WriteAllText(xmlPath, xml, Encoding.Unicode);
+
+            Shell("schtasks.exe", "/create /tn " + task + " /xml " + xmlPath + " /f");
+            Shell("schtasks.exe", "/run /tn " + task);
+            System.Threading.Thread.Sleep(2000);   // 等任务把进程拉起来
+            Shell("schtasks.exe", "/delete /tn " + task + " /f");
+            try { File.Delete(xmlPath); } catch { }
+        }
+
+        private static void Shell(string file, string args)
+        {
+            var psi = new ProcessStartInfo(file, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            using (Process p = Process.Start(psi)) { p.WaitForExit(8000); }
+        }
+        private const uint PROCESS_QUERY_INFORMATION = 0x0400;
+
+        // ---- 降权启动（尽力而为）：CreateProcessWithTokenW 借 Explorer 的中等令牌 ----
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFOW
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcessWithTokenW(IntPtr token, uint logonFlags,
+            string application, string commandLine, uint creationFlags,
+            IntPtr environment, string currentDirectory,
+            ref STARTUPINFOW startupInfo, out PROCESS_INFORMATION processInfo);
+
+        /// <summary>
+        /// 尝试以普通权限启动一个新实例（借 Explorer 的中等完整性令牌）。
+        /// 失败返回 false——调用方应提示用户手动重新打开。
+        /// </summary>
+        public static bool TryStartNormal()
+        {
+            uint explorerPid = 0;
+            foreach (Process p in Process.GetProcessesByName("explorer"))
+            {
+                try { explorerPid = (uint)p.Id; break; } catch { }
+            }
+            if (explorerPid == 0) return false;
+
+            IntPtr process = OpenProcess(PROCESS_QUERY_INFORMATION, false, explorerPid);
+            if (process == IntPtr.Zero) return false;
+            IntPtr token;
+            bool ok = OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, out token);
+            CloseHandle(process);
+            if (!ok) return false;
+
+            var si = new STARTUPINFOW { cb = Marshal.SizeOf(typeof(STARTUPINFOW)) };
+            si.lpDesktop = @"winsta0\default";
+            string cmdLine = "\"" + Application.ExecutablePath + "\" " + RestartArg;
+            PROCESS_INFORMATION pi;
+            ok = CreateProcessWithTokenW(token, 0x00000001 /* LOGON_WITH_PROFILE */,
+                null, cmdLine, 0, IntPtr.Zero, null, ref si, out pi);
+            CloseHandle(token);
+            if (!ok) return false;
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return true;
         }
 
         /// <summary>

@@ -423,12 +423,10 @@ namespace TrayHider
             });
             windowRules.DropDownItems.Add(new ToolStripSeparator());
             // 提权：拦提权窗口要管理员身份。程序清单是 asInvoker（否则 HKCU\Run 开不了机自启），
-            // 所以这里给两个入口：手动提权一次，以及「下次开机自动提权」。
-            var runAsAdmin = new ToolStripMenuItem("以管理员身份运行(&M)") { CheckOnClick = true };
-            runAsAdmin.Enabled = !Elevation.IsElevated;
-            runAsAdmin.ToolTipText = "勾上后，下次开机会先以普通权限启动，再自动用管理员身份重启自己（拦提权窗口）";
-            // 每次展开菜单时按当前设置同步勾选状态（CheckOnClick 的初始值总是 false）
-            windowRules.DropDownOpening += delegate { runAsAdmin.Checked = settings.AutoElevateOnStartEnabled; };
+            // 所以这里给两个入口：切换权限身份（提权 / 降权），以及「下次开机自动提权」。
+            var runAsAdmin = new ToolStripMenuItem("以管理员身份运行(&A)") { CheckOnClick = true };
+            runAsAdmin.ToolTipText = "勾上后，下次开机会先以普通权限启动，再自动用管理员身份重启自己（拦提权窗口）。" +
+                                     "当前已是管理员时取消勾选也不会立刻降级，下次启动生效。";
             runAsAdmin.CheckedChanged += delegate
             {
                 settings.AutoElevateOnStart = runAsAdmin.Checked;
@@ -438,16 +436,24 @@ namespace TrayHider
                     : "已取消：下次开机以普通权限运行";
             };
 
-            var restartAsAdmin = new ToolStripMenuItem("以管理员身份重新启动(&M)") { Enabled = !Elevation.IsElevated };
+            var restartAsAdmin = new ToolStripMenuItem("以管理员身份重新启动(&M)");
             restartAsAdmin.Click += delegate
             {
-                if (Elevation.IsElevated) return;
+                if (Elevation.IsElevated) { RestartAsNormal(); return; }
                 statusLabel.Text = "正在请求管理员权限…";
                 if (Elevation.TryRestartElevated(Elevation.RestartArg, delegate(string err)
                 {
                     blockLog.Add(BlockRecord.Make("窗口规则", "提权重启", "", "提权", false,
                         "以管理员身份重新启动失败：" + err, -1, ""));
                 })) Application.Exit();
+            };
+
+            // 每次展开菜单时按当前状态刷新文案与勾选（CheckOnClick 的初始值总是 false）
+            windowRules.DropDownOpening += delegate
+            {
+                runAsAdmin.Checked = settings.AutoElevateOnStartEnabled;
+                // 助键各自唯一：N=降权重启，M=提权重启，A=开机自动提权开关
+                restartAsAdmin.Text = Elevation.IsElevated ? "以普通身份重新启动(&N)" : "以管理员身份重新启动(&M)";
             };
 
             windowRules.DropDownItems.Add(new ToolStripSeparator());
@@ -1184,6 +1190,41 @@ namespace TrayHider
                 MessageBox.Show(null, "写入开机启动项失败: " + ex.Message, "TrayHider",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        /// <summary>
+        /// 从管理员身份切回普通权限。直接 CreateProcess（包括借 explorer.exe）都会
+        /// 继承当前进程的高完整性令牌，降不下来；所以借「任务计划程序」启动——
+        /// 它以当前用户的中等令牌运行（不勾「使用最高权限运行」）。
+        /// </summary>
+        /// <summary>
+        /// 切回普通权限：取消「下次开机自动提权」，尽力以普通权限拉起新实例；
+        /// 拉不起来就明确提示用户手动重新打开（避免出现"退出后什么都没有"）。
+        /// </summary>
+        private void RestartAsNormal()
+        {
+            settings.AutoElevateOnStart = false;   // 同时取消「开机自动提权」
+            SettingsStore.Save(settings);
+
+            bool started = false;
+            try { started = Elevation.TryStartNormal(); }
+            catch (Exception ex)
+            {
+                try
+                {
+                    System.IO.File.WriteAllText(
+                        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "TrayHider_drop.log"),
+                        ex.ToString(), System.Text.Encoding.UTF8);
+                }
+                catch { }
+            }
+
+            if (!started)
+                MessageBox.Show(this,
+                    "已退出管理员模式。现在重新打开 TrayHider，即为普通权限运行。",
+                    "TrayHider", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+            Application.Exit();
         }
 
         /// <summary>
