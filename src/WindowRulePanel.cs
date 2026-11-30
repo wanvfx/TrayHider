@@ -28,10 +28,7 @@ namespace TrayHider
         private bool _hideUntriggered;
 
         // 提权：拦提权窗口要管理员身份。程序清单是 asInvoker（否则 Run 键开不了机自启），
-        // 所以这里给用户一个「以管理员身份重新启动」的入口，外加一个开机自动提权的开关。
-        private readonly Button elevateButton = new Button();
-        private readonly CheckBox autoElevate = new CheckBox();
-        private bool _syncingElevation;   // 刷新控件状态时抑制 CheckedChanged 回写
+        // 所以入口放在主窗口的「窗口规则」下拉菜单里（不在本面板上摆控件）。
 
         /// <summary>拦截后需要刷新列表时由主窗调用。</summary>
         public Action RefreshCallback { get; set; }
@@ -160,33 +157,6 @@ namespace TrayHider
             buttonPanel.Controls.Add(hideSelfFromCapture);
             buttonPanel.Controls.Add(hideUntriggered);
 
-            // 提权行：放在主工具条下面（Controls 里先加的就排在下面）
-            var elevatePanel = new Panel() { Dock = DockStyle.Top, Height = 36, Padding = new Padding(12, 4, 0, 0) };
-            autoElevate.Text = "开机后自动以管理员身份运行（拦提权窗口）";
-            autoElevate.Location = new Point(4, 6);
-            autoElevate.Size = new Size(280, 24);
-            autoElevate.CheckedChanged += delegate
-            {
-                if (_syncingElevation) return;
-                settings.AutoElevateOnStart = autoElevate.Checked;                SettingsStore.Save(settings);
-                Say(autoElevate.Checked
-                    ? "已开启：开机时若系统允许静默提权，会自动以管理员身份重新启动"
-                    : "已关闭：开机以普通权限运行；需要拦提权窗口可点右侧按钮手动提权");
-            };
-
-            elevateButton.Text = "以管理员身份重新启动";
-            elevateButton.Location = new Point(296, 5);
-            elevateButton.Size = new Size(180, 28);
-            elevateButton.Click += delegate
-            {
-                if (Elevation.IsElevated) return;
-                Say("正在请求管理员权限…");
-                if (Elevation.TryRestartElevated(Elevation.RestartArg)) Application.Exit();
-            };
-
-            elevatePanel.Controls.Add(autoElevate);
-            elevatePanel.Controls.Add(elevateButton);
-
             // 已保存规则（分组列表）放下面，占满剩余空间；当前可见窗口放上面固定高度
             combined.Dock = DockStyle.Top;
             combined.Height = 200;
@@ -194,7 +164,6 @@ namespace TrayHider
 
             Controls.Add(ruleList);
             Controls.Add(combined);
-            Controls.Add(elevatePanel);
             Controls.Add(buttonPanel);
 
             UpdateStatus();
@@ -1204,29 +1173,6 @@ namespace TrayHider
             Say((settings.PopupGuardEnabled ? "监控中" : "已停用") +
                 " · 规则 " + rules + " 条 · 今日已拦截 " + today + " 次");
 
-            SyncElevationControls();
-        }
-
-        /// <summary>
-        /// 刷新提权控件：按钮在已提权后置灰；「自动提权」只在系统能静默提权时才给勾
-        /// （否则每次登录都会弹 UAC 同意框，用户会以为是恶意行为）。
-        /// </summary>
-        private void SyncElevationControls()
-        {
-            bool elevated = Elevation.IsElevated;
-            elevateButton.Enabled = !elevated;
-            elevateButton.Text = elevated ? "当前已以管理员身份运行" : "以管理员身份重新启动";
-
-            bool canSilent = Elevation.CanElevateSilently() && Elevation.IsAdmin;
-            autoElevate.Enabled = canSilent && !elevated;
-            if (!canSilent && !elevated)
-                autoElevate.Text = "开机后自动以管理员身份运行（当前系统会弹 UAC，不可用）";
-            else
-                autoElevate.Text = "开机后自动以管理员身份运行（拦提权窗口）";
-
-            _syncingElevation = true;
-            try { autoElevate.Checked = settings.AutoElevateOnStartEnabled; }
-            finally { _syncingElevation = false; }
         }
 
         private void SyncGuardState()

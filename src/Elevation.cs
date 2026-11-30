@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -100,10 +101,11 @@ namespace TrayHider
         }
 
         /// <summary>
-        /// 以管理员身份重新启动本程序（系统允许时会静默提升，否则弹 UAC 让用户确认）。
+        /// 以管理员身份重新启动本程序。
+        /// onFailure：把失败写进运行日志（正常路径会 Exit，来不及写）。
         /// 成功返回 true，调用方应退出当前实例把单实例互斥体让出来。
         /// </summary>
-        public static bool TryRestartElevated(string extraArgs)
+        public static bool TryRestartElevated(string extraArgs, Action<string> onFailure)
         {
             try
             {
@@ -111,6 +113,7 @@ namespace TrayHider
                 {
                     UseShellExecute = true,
                     Verb = "runas",
+                    WorkingDirectory = Path.GetDirectoryName(Application.ExecutablePath),
                 };
                 if (!string.IsNullOrEmpty(extraArgs)) info.Arguments = extraArgs;
                 using (Process p = Process.Start(info)) { }
@@ -118,12 +121,19 @@ namespace TrayHider
             }
             catch (Exception ex)
             {
+                if (onFailure != null) onFailure(ex.GetType().Name + ": " + ex.Message);
                 MessageBox.Show(null,
                     "以管理员身份重新启动失败：" + ex.Message + "\r\n\r\n" +
                     "如果系统弹出了 UAC 提示，请点击「是」。",
                     "TrayHider", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
+        }
+
+        /// <summary>以管理员身份重新启动本程序（失败只弹提示）。</summary>
+        public static bool TryRestartElevated(string extraArgs)
+        {
+            return TryRestartElevated(extraArgs, null);
         }
     }
 }

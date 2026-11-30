@@ -70,7 +70,7 @@ namespace TrayHider
             startHidden = bootStarted && settings.MinimizeToTrayOnStart;
             NormalizeAutoStartEntry();   // 给老版本写的 Run 键值补上 --boot-start 标记
             timer.Interval = NormalScanInterval;
-            Text = "TrayHider-藏起一切打扰";
+            Text = "TrayHider-藏起一切打扰";   // 提权后 Initialize 会补上「（管理员）」
             Icon = CreateAppIcon();
             Size = new Size(1020, 720);
             // 不限制最小尺寸：用户可以自由拖拽窗口大小（内容超出时由面板滚动）
@@ -422,6 +422,38 @@ namespace TrayHider
                     n > 0 ? ("已恢复 " + n + " 个窗口（对应规则已停用）") : "当前没有被隐藏的窗口", ToolTipIcon.Info);
             });
             windowRules.DropDownItems.Add(new ToolStripSeparator());
+            // 提权：拦提权窗口要管理员身份。程序清单是 asInvoker（否则 HKCU\Run 开不了机自启），
+            // 所以这里给两个入口：手动提权一次，以及「下次开机自动提权」。
+            var runAsAdmin = new ToolStripMenuItem("以管理员身份运行(&M)") { CheckOnClick = true };
+            runAsAdmin.Enabled = !Elevation.IsElevated;
+            runAsAdmin.ToolTipText = "勾上后，下次开机会先以普通权限启动，再自动用管理员身份重启自己（拦提权窗口）";
+            // 每次展开菜单时按当前设置同步勾选状态（CheckOnClick 的初始值总是 false）
+            windowRules.DropDownOpening += delegate { runAsAdmin.Checked = settings.AutoElevateOnStartEnabled; };
+            runAsAdmin.CheckedChanged += delegate
+            {
+                settings.AutoElevateOnStart = runAsAdmin.Checked;
+                SettingsStore.Save(settings);
+                statusLabel.Text = runAsAdmin.Checked
+                    ? "已设置：下次开机将自动以管理员身份运行（拦提权窗口）"
+                    : "已取消：下次开机以普通权限运行";
+            };
+
+            var restartAsAdmin = new ToolStripMenuItem("以管理员身份重新启动(&M)") { Enabled = !Elevation.IsElevated };
+            restartAsAdmin.Click += delegate
+            {
+                if (Elevation.IsElevated) return;
+                statusLabel.Text = "正在请求管理员权限…";
+                if (Elevation.TryRestartElevated(Elevation.RestartArg, delegate(string err)
+                {
+                    blockLog.Add(BlockRecord.Make("窗口规则", "提权重启", "", "提权", false,
+                        "以管理员身份重新启动失败：" + err, -1, ""));
+                })) Application.Exit();
+            };
+
+            windowRules.DropDownItems.Add(new ToolStripSeparator());
+            windowRules.DropDownItems.Add(restartAsAdmin);
+            windowRules.DropDownItems.Add(runAsAdmin);
+            windowRules.DropDownItems.Add(new ToolStripSeparator());
             windowRules.DropDownItems.Add("导出运行日志…", null, delegate { ExportLog(); });
             windowRules.DropDownItems.Add(new ToolStripSeparator());
             windowRules.DropDownItems.Add("导入规则…", null, delegate { ImportRules(); });
@@ -531,26 +563,31 @@ namespace TrayHider
             if (initialized) return;
             initialized = true;
 
-            // 开机启动时：程序清单是 asInvoker，所以 Run 键启动的是普通权限实例，
-            // 拦不住提权窗口。这里在「能静默提权」的前提下自动用管理员身份重启自己
-            // （系统会弹 UAC 时就不做，只在窗口规则页留给用户手动点）。
-            if (bootStarted && settings.AutoElevateOnStartEnabled)
+            // 提权标识：管理员身份运行时标题栏带上「（管理员）」
+            if (Elevation.IsElevated) Text += " - （管理员）";
+
+            // 开机启动时：程序清单是 asInvoker，所以 Run 键启动的是普通权限实例，拦不住提权窗口。
+            // 这里在「能静默提权」的前提下自动用管理员身份重启自己——这正是菜单里
+            // 「以管理员身份运行」勾上后要的效果：先按普通权限起来，再自动提权。
+            if (bootStarted && settings.AutoElevateOnStartEnabled && !Elevation.IsElevated)
             {
                 if (Elevation.CanAutoElevate())
                 {
-                    if (Elevation.TryRestartElevated(Elevation.RestartArg))
+                    if (Elevation.TryRestartElevated(Elevation.RestartArg, delegate(string err)
                     {
-                        LogAutoElevate("已以管理员身份重新启动（可拦提权窗口）");
+                        LogAutoElevate("自动提权重启失败（" + err + "），本次以普通权限运行");
+                    }))
+                    {
+                        LogAutoElevate("已自动请求管理员权限并重新启动（可拦提权窗口）");
                         Application.Exit();
                         return;
                     }
-                    LogAutoElevate("自动提权重启失败，本次以普通权限运行");
                 }
-                else if (!Elevation.IsElevated)
+                else
                 {
-                    LogAutoElevate("当前无法静默提权（" +
+                    LogAutoElevate("无法静默提权（" +
                         (Elevation.IsAdmin ? "UAC 会弹出确认框" : "当前用户不是管理员") +
-                        "），本次以普通权限运行；拦提权窗口可在「窗口规则」页点「以管理员身份重新启动」");
+                        "），本次以普通权限运行；需要拦提权窗口可在「窗口规则」菜单手动提权");
                 }
             }
 
