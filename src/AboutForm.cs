@@ -29,11 +29,11 @@ namespace TrayHider
             Font = SystemFonts.DefaultFont;
 
             const int pad = 14;
-            const int contentWidth = 410; // 容纳一整行「TrayHider v2.0.0 · 藏起一切打扰 · 作者 wanvfx · 开源（MIT）」
+            const int contentWidth = 410; // 容纳一整行「TrayHider v2.0.1 · 藏起一切打扰 · 作者 wanvfx · 开源（MIT）」
             var titleFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
             int y = pad;
 
-            // 标题、版本号、作者信息同一行：TrayHider v2.0.0 · 藏起一切打扰 · 作者 wanvfx · 开源（MIT）
+            // 标题、版本号、作者信息同一行：TrayHider v2.0.1 · 藏起一切打扰 · 作者 wanvfx · 开源（MIT）
             var title = new Label();
             title.Text = "TrayHider";
             title.Font = titleFont;
