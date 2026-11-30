@@ -72,20 +72,74 @@ namespace TrayHider
                 }
             }
 
-            bool created;
-            using (var mutex = new Mutex(true, @"Local\TrayHider_SingleInstance", out created))
+            bool elevatedRestart = args.Length > 0 &&
+                string.Equals(args[0], Elevation.RestartArg, StringComparison.OrdinalIgnoreCase);
+            bool bootStart = args.Length > 0 &&
+                string.Equals(args[0], Elevation.BootArg, StringComparison.OrdinalIgnoreCase);
+
+            // 提权重启时，旧实例可能还占着单实例互斥体（正在退出），等一等再进。
+            Mutex single = AcquireSingleInstance(elevatedRestart ? TimeSpan.FromSeconds(15) : TimeSpan.Zero);
+            if (single == null)
             {
-                if (!created)
-                {
-                    // 已有实例：把它窗口显示出来，而不是只弹提示（避免用户以为“打不开”）
-                    if (TryActivateExistingWindow()) return 0;
+                if (!TryActivateExistingWindow())
                     MessageBox.Show("TrayHider 已经在运行（窗口在后台/托盘中）。", "TrayHider",
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return 0;
-                }
-                Application.Run(new MainForm(SettingsStore.Load()));
+                return 0;
             }
+            using (single)
+            {
+                if (elevatedRestart || bootStart) return RunMain(bootStart);   // 内部参数，不进 CLI 分发
+
+                if (args.Length > 0)
+                {
+                    switch (args[0].ToLowerInvariant())
+                    {
+                        case "--selftest": return SelfTest.Run();
+                        case "--about": return ShowAbout();
+                        case "--hotkey": return ShowHotkey();
+                        case "--winrules": return ShowWindowRules();
+                        case "--hotkey-test": return Cli.RunHotkeyTest();
+                        case "--win10-probe": return Cli.RunWin10Probe();
+                        case "--list": return Cli.RunList(args);
+                        case "--hide": return Cli.RunHide(args, true);
+                        case "--show": return Cli.RunHide(args, false);
+                        case "--restore-all": return Cli.RunRestoreAll();
+                        case "--restore-hidden-windows": return Cli.RunRestoreHiddenWindows();
+                        case "--export-diagnostics": return Cli.RunExportDiagnostics();
+                        case "--help":
+                        case "-h":
+                        case "/?": return Cli.RunHelp();
+                        default:
+                            Console.WriteLine("未知参数: " + args[0]);
+                            return Cli.RunHelp();
+                    }
+                }
+                return RunMain(false);
+            }
+        }
+
+        private static int RunMain(bool bootStarted)
+        {
+            Application.Run(new MainForm(SettingsStore.Load(), bootStarted));
             return 0;
+        }
+
+        /// <summary>
+        /// 拿单实例互斥体。wait 非零时在规定时间内轮询重试——提权重启时
+        /// 旧实例还占着互斥体（正在退出），新实例等它让出来。
+        /// </summary>
+        private static Mutex AcquireSingleInstance(TimeSpan wait)
+        {
+            DateTime until = DateTime.Now + wait;
+            while (true)
+            {
+                bool created;
+                var m = new Mutex(true, @"Local\TrayHider_SingleInstance", out created);
+                if (created) return m;
+                m.Dispose();
+                if (DateTime.Now >= until) return null;
+                Thread.Sleep(200);
+            }
         }
 
         /// <summary>找到已有实例的窗口并显示到前台；没有可用窗口时返回 false。</summary>

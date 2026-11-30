@@ -249,7 +249,8 @@ namespace TrayHider
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int key);
 
-        [DllImport("user32.dll")]
+        // SetLastError：藏提权窗口失败时要靠错误码区分"权限不足"和别的原因
+        [DllImport("user32.dll", SetLastError = true)]
         public static extern bool ShowWindow(IntPtr hWnd, int command);
 
         [DllImport("user32.dll")]

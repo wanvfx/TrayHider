@@ -16,8 +16,10 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <!-- highestAvailable：管理员账户下自动提权（可拦截高权限窗口），普通账户不弹 UAC -->
-        <requestedExecutionLevel level="highestAvailable" uiAccess="false" />
+        <!-- asInvoker：HKCU\Run 的开机自启要求程序不能声明需要提权（否则 Windows
+             在登录阶段会静默跳过，不自启）。需要拦提权窗口时改为「按需提权」：
+             用户在「窗口规则」页点「以管理员身份重新启动」，或开机时按设置自动提权。 -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

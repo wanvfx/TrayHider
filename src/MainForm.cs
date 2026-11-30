@@ -38,6 +38,8 @@ namespace TrayHider
         private bool forceClose;
         private bool initialized;
         private bool wasHiddenStart;
+        /// <summary>本次进程是否由 HKCU\Run 开机启动项拉起（命令行带 --boot-start）。</summary>
+        private readonly bool bootStarted;
         private DateTime boostUntil = DateTime.MinValue;
         private List<TrayItem> lastItems = new List<TrayItem>();
 
@@ -50,15 +52,23 @@ namespace TrayHider
             new System.Windows.Forms.Timer { Interval = 300 };
         private bool logRefreshPending;
 
-        public MainForm(Settings settings)
+        public MainForm(Settings settings) : this(settings, false) { }
+
+        /// <summary>
+        /// bootStarted：本次进程是由 HKCU\Run 的开机启动项拉起的（Run 键的值里带了 --boot-start）。
+        /// 用它来决定要不要"开机自动提权"——手动双击启动时不该自动提权。
+        /// </summary>
+        public MainForm(Settings settings, bool bootStarted)
         {
             this.settings = settings;
+            this.bootStarted = bootStarted;
             // 归一化：隐藏自身托盘必须以快捷键为逃生通道。
             // 历史配置若「隐藏了自身」却没开快捷键，这里把关掉，避免窗口隐藏后无法找回。
             if (settings.HideSelfIcon && !settings.HotkeyEnabled)
                 settings.HideSelfIcon = false;
             // 是否开机自启以注册表为准。
-            startHidden = IsAutoStart() && settings.MinimizeToTrayOnStart;
+            startHidden = bootStarted && settings.MinimizeToTrayOnStart;
+            NormalizeAutoStartEntry();   // 给老版本写的 Run 键值补上 --boot-start 标记
             timer.Interval = NormalScanInterval;
             Text = "TrayHider-藏起一切打扰";
             Icon = CreateAppIcon();
@@ -521,6 +531,29 @@ namespace TrayHider
             if (initialized) return;
             initialized = true;
 
+            // 开机启动时：程序清单是 asInvoker，所以 Run 键启动的是普通权限实例，
+            // 拦不住提权窗口。这里在「能静默提权」的前提下自动用管理员身份重启自己
+            // （系统会弹 UAC 时就不做，只在窗口规则页留给用户手动点）。
+            if (bootStarted && settings.AutoElevateOnStartEnabled)
+            {
+                if (Elevation.CanAutoElevate())
+                {
+                    if (Elevation.TryRestartElevated(Elevation.RestartArg))
+                    {
+                        LogAutoElevate("已以管理员身份重新启动（可拦提权窗口）");
+                        Application.Exit();
+                        return;
+                    }
+                    LogAutoElevate("自动提权重启失败，本次以普通权限运行");
+                }
+                else if (!Elevation.IsElevated)
+                {
+                    LogAutoElevate("当前无法静默提权（" +
+                        (Elevation.IsAdmin ? "UAC 会弹出确认框" : "当前用户不是管理员") +
+                        "），本次以普通权限运行；拦提权窗口可在「窗口规则」页点「以管理员身份重新启动」");
+                }
+            }
+
             ScanAndRefresh(true);
             timer.Tick += OnTimerTick;
             // 只有配置了隐藏规则时才进入开机快速扫描，没有规则时直接按正常频率，避免白耗 CPU。
@@ -562,6 +595,26 @@ namespace TrayHider
                 selfCheck.Tick += delegate { selfCheck.Stop(); CheckSelfIcon(); };
                 selfCheck.Start();
             }
+        }
+
+        /// <summary>开机自启时的提权动作记一条日志（用户排查"为什么没拦住"时能看见）。</summary>
+        private void LogAutoElevate(string note)
+        {
+            try
+            {
+                blockLog.Add(new BlockRecord
+                {
+                    Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    Category = "窗口规则",
+                    Title = "开机提权",
+                    ProcessName = "",
+                    Action = "提权",
+                    Success = true,
+                    Note = note,
+                    Count = 1,
+                });
+            }
+            catch { }
         }
 
         /// <summary>
@@ -1085,7 +1138,7 @@ namespace TrayHider
                 using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
                     if (key == null) return;
-                    if (enable) key.SetValue("TrayHider", "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
+                    if (enable) key.SetValue("TrayHider", "\"" + Application.ExecutablePath + "\" " + Elevation.BootArg, RegistryValueKind.String);
                     else key.DeleteValue("TrayHider", false);
                 }
             }
@@ -1094,6 +1147,31 @@ namespace TrayHider
                 MessageBox.Show(null, "写入开机启动项失败: " + ex.Message, "TrayHider",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        /// <summary>
+        /// 老版本写进 Run 键的值不带 --boot-start 标记，这里补上（只改值，名字不动）。
+        /// 否则升级后"开机自动提权"永远不会触发，用户也不会收到任何提示。
+        /// 顺带把过期的 exe 路径刷新成当前路径。
+        /// </summary>
+        private static void NormalizeAutoStartEntry()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (key == null) return;
+                    object v = key.GetValue("TrayHider");
+                    if (v == null) return;
+                    string old = v.ToString() ?? "";
+                    if (old.IndexOf(Elevation.BootArg, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        old.IndexOf(Application.ExecutablePath.Trim('"'), StringComparison.OrdinalIgnoreCase) >= 0)
+                        return;
+                    key.SetValue("TrayHider", "\"" + Application.ExecutablePath + "\" " + Elevation.BootArg,
+                        RegistryValueKind.String);
+                }
+            }
+            catch { }
         }
     }
 }

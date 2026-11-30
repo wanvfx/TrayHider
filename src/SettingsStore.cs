@@ -350,6 +350,10 @@ namespace TrayHider
         [DataMember] public List<int> Sequence { get; set; }
         [DataMember] public int SequenceWindowMs { get; set; }
         [DataMember] public bool PopupGuardEnabled { get; set; }
+        // 开机启动后自动以管理员身份重启自己（只有「是管理员 + UAC 能静默提权」时才真的做），
+        // 用来拦住提权窗口。程序清单是 asInvoker，所以只能这样按需提权。
+        // 可空：旧配置缺这个键时取 true（DataContract 反序列化不跑构造函数，缺失=默认 false）
+        [DataMember] public bool? AutoElevateOnStart { get; set; }
         [DataMember] public List<WindowRule> WindowRules { get; set; }
         [DataMember] public int PopupGuardIntervalMs { get; set; }
         [DataMember] public bool HideSelfFromCapture { get; set; }
@@ -370,6 +374,9 @@ namespace TrayHider
 
         /// <summary>是否记录判定日志。可空字段：缺失（旧配置）= 开。</summary>
         internal bool DiagnosticsEnabled { get { return PopupGuardDiagnosticsEnabled ?? true; } }
+
+        /// <summary>开机后是否自动提权。可空字段：缺失（旧配置）= 开。</summary>
+        internal bool AutoElevateOnStartEnabled { get { return AutoElevateOnStart ?? true; } }
 
         /// <summary>是否开启失败退避。可空字段：缺失（旧配置）= 开。</summary>
         internal bool FailureBackoff { get { return PopupGuardFailureBackoff ?? true; } }
@@ -401,6 +408,7 @@ namespace TrayHider
             Sequence = new List<int>();
             SequenceWindowMs = 800;
             PopupGuardEnabled = false;
+            AutoElevateOnStart = null;   // 空 = 开（真正执行前还会判断「是管理员 + 能静默提权」）
             WindowRules = new List<WindowRule>();
             // 轮询间隔：一次全量扫描约 2ms，400ms 一次占用很低，拦截够快
             PopupGuardIntervalMs = 400;

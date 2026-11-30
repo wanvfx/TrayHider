@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -463,7 +464,15 @@ namespace TrayHider
             if (attempt == null) { attempt = new Attempt(); lock (attempts) attempts[hwnd] = attempt; }
             attempt.FailCount++;
             attempt.NextRetry = DateTime.Now + Backoff(attempt.FailCount);
-            string reason = "ShowWindow 未生效（第 " + attempt.FailCount + " 次失败）";
+            int winErr = Marshal.GetLastWin32Error();
+            string reason;
+            if (winErr == 5     /* E_ACCESSDENIED */
+                || winErr == 740 /* ERROR_ELEVATION_REQUIRED */
+                || winErr == 1314 /* ERROR_PRIVILEGE_NOT_HELD */)
+                reason = "权限不足，无法隐藏提权窗口（本工具未以管理员身份运行；" +
+                         "可在「窗口规则」页点「以管理员身份重新启动」）";
+            else
+                reason = "ShowWindow 未生效（第 " + attempt.FailCount + " 次失败）";
             Record(info, rule, "隐藏失败", false, rate, reason, attempt.FailCount);
             Note(GuardDecision.Fail(rule, info, rate, reason));
         }

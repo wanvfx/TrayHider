@@ -35,6 +35,7 @@ src\ImageMatcher.cs
 src\RuleFingerprint.cs
 src\GuardDecision.cs
 src\HiddenJournal.cs
+src\Elevation.cs
 src\RuleIo.cs
 src\WindowRulePanel.cs
 src\WindowRuleEditForm.cs
