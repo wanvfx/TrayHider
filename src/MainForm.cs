@@ -18,7 +18,6 @@ namespace TrayHider
         private const int BoostDurationSeconds = 60;  // 开机快速阶段持续时长（秒）
 
         private HotkeyEngine hotkey;
-        private bool hotkeyHookReady;
         private bool startHidden;
         private PopupGuard popupGuard;
         private BlockLog blockLog;
@@ -865,7 +864,11 @@ namespace TrayHider
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            if (hotkey != null) hotkey.Dispose();
+            // 注意：这里不能 Dispose 快捷键引擎。全局键盘钩子是进程级资源，
+            // 不属于窗口句柄；句柄销毁（DPI 变化 / 远程会话切换 / 主题变化都会重建句柄）
+            // 时把它卸掉，之后 ApplyHotkey 的 Start() 又因为 hotkeyHookReady 仍为 true
+            // 而跳过，钩子就永远装不回来了——表现为"用一段时间后快捷键失效，只能重启进程"。
+            // 真正退出时由 MainForm_FormClosing 负责 Dispose。
             base.OnHandleDestroyed(e);
         }
 
@@ -887,7 +890,10 @@ namespace TrayHider
 
             if (settings.HotkeyEnabled)
             {
-                if (!hotkeyHookReady) { hotkey.Start(); hotkeyHookReady = true; }
+                // 每次都调 Start()：它内部是幂等的（hook 为 null 就新建、没装就装），
+                // 但能兜住「钩子曾经被卸掉/被系统摘掉」的情况——不能靠一个只增不减的标志位，
+                // 否则句柄重建后（OnHandleDestroyed 曾把钩子卸掉）就再也装不回来。
+                hotkey.Start();
             }
             else hotkey.Stop();
         }

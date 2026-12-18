@@ -43,12 +43,22 @@ namespace TrayHider
 
         public bool Installed { get { return hook != IntPtr.Zero; } }
 
+        /// <summary>最近一次收到按键消息的时刻（Environment.TickCount），看门狗用它判断钩子是否已掉线。</summary>
+        public int LastCallbackTick;
+
         public bool Install()
         {
             if (hook != IntPtr.Zero) return true;
             IntPtr module = GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName);
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, module, 0);
             return hook != IntPtr.Zero;
+        }
+
+        /// <summary>强制重装（钩子被系统超时摘除后自愈用）。</summary>
+        public void Reinstall()
+        {
+            Uninstall();
+            Install();
         }
 
         public void Uninstall()
@@ -65,6 +75,7 @@ namespace TrayHider
 
         private IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            LastCallbackTick = Environment.TickCount;
             if (nCode >= 0)
             {
                 int msg = wParam.ToInt32();

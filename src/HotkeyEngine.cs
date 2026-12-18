@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace TrayHider
 {
@@ -27,6 +28,11 @@ namespace TrayHider
         private readonly List<long> stamps = new List<long>();
         private bool disposed;
 
+        // 掉线看门狗：Windows 对低层键盘钩子有超时限制（回调阻塞过久会被系统静默摘除），
+        // 摘掉之后 hook 句柄仍在、Installed 仍为 true，Start() 装不回来。
+        // 这里定期对比「系统最近有没有输入」和「钩子最近有没有回调」，不一致就重装。
+        private System.Windows.Forms.Timer watchdog;
+
         public void Start()
         {
             if (hook == null)
@@ -36,6 +42,7 @@ namespace TrayHider
                 hook.KeyUp += OnKeyUp;
             }
             if (!hook.Installed) hook.Install();
+            StartWatchdog();
         }
 
         public void Stop()
@@ -47,8 +54,46 @@ namespace TrayHider
         {
             if (disposed) return;
             disposed = true;
+            if (watchdog != null) { watchdog.Stop(); watchdog.Dispose(); watchdog = null; }
             if (hook != null) { hook.Dispose(); hook = null; }
         }
+
+        private void StartWatchdog()
+        {
+            if (watchdog != null) return;
+            watchdog = new System.Windows.Forms.Timer { Interval = 5000 };
+            watchdog.Tick += delegate
+            {
+                try
+                {
+                    if (disposed || hook == null) return;
+                    if (TickDelta(Environment.TickCount, hook.LastCallbackTick) > 8000 && SystemIdleMs() < 8000)
+                        hook.Reinstall();   // 有人在敲键盘，钩子却没动静 → 已被系统摘掉
+                }
+                catch { }
+            };
+            watchdog.Start();
+        }
+
+        private static int TickDelta(int now, int then)
+        {
+            int d = now - then;
+            return d < 0 ? d + int.MaxValue : d;   // TickCount 会回绕
+        }
+
+        private static uint SystemIdleMs()
+        {
+            var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref info)) return 0;
+            int idle = Environment.TickCount - (int)info.dwTime;
+            return (uint)(idle < 0 ? idle + int.MaxValue : idle);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
         private void OnKeyUp(int vk) { UpdateModifiers(vk, true); }
 
