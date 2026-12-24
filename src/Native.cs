@@ -249,6 +249,16 @@ namespace TrayHider
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int key);
 
+        // 合成一次按键（自测/演示用）。down=true 按下，false 松开。
+        [DllImport("user32.dll")]
+        public static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, IntPtr extraInfo);
+        public const uint KEYEVENTF_KEYUP = 0x0002;
+
+        public static void KeyEvent(int virtualKey, bool down)
+        {
+            keybd_event((byte)virtualKey, 0, down ? 0u : KEYEVENTF_KEYUP, IntPtr.Zero);
+        }
+
         // SetLastError：藏提权窗口失败时要靠错误码区分"权限不足"和别的原因
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool ShowWindow(IntPtr hWnd, int command);

@@ -51,6 +51,7 @@ namespace TrayHider
             if (hook != IntPtr.Zero) return true;
             IntPtr module = GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName);
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, module, 0);
+            LastCallbackTick = Environment.TickCount;   // 避免看门狗刚装好就误判掉线
             return hook != IntPtr.Zero;
         }
 

@@ -202,11 +202,30 @@ namespace TrayHider
             if (settings.HotkeyMode == 0)
             {
                 Say("组合键测试：" + DescribeModifiers(settings.HotkeyModifiers) + " + " + VirtualKeys.Name(settings.HotkeyKey));
-                if ((settings.HotkeyModifiers & VirtualKeys.MOD_CONTROL) != 0) engine.SimulateKey(0x11);
-                if ((settings.HotkeyModifiers & VirtualKeys.MOD_ALT) != 0) engine.SimulateKey(0x12);
-                if ((settings.HotkeyModifiers & VirtualKeys.MOD_SHIFT) != 0) engine.SimulateKey(0x10);
-                if ((settings.HotkeyModifiers & VirtualKeys.MOD_WIN) != 0) engine.SimulateKey(0x5B);
+                // 修饰键必须"真的按下"：ModifiersMatch() 现在查的是 GetAsyncKeyState 的真实状态，
+                // 只走引擎逻辑是查不到的。
+                int[] mods = { 0x11, 0x12, 0x10, 0x5B, 0x5C };
+                bool any = false;
+                foreach (int vk in mods)
+                {
+                    bool needed =
+                        (vk == 0x11 && (settings.HotkeyModifiers & VirtualKeys.MOD_CONTROL) != 0) ||
+                        (vk == 0x12 && (settings.HotkeyModifiers & VirtualKeys.MOD_ALT) != 0) ||
+                        (vk == 0x10 && (settings.HotkeyModifiers & VirtualKeys.MOD_SHIFT) != 0) ||
+                        ((vk == 0x5B || vk == 0x5C) && (settings.HotkeyModifiers & VirtualKeys.MOD_WIN) != 0);
+                    if (needed) { Native.KeyEvent(vk, true); any = true; }
+                }
+                if (!any) Say("（未配置修饰键）");
                 engine.SimulateKey(settings.HotkeyKey);
+                foreach (int vk in mods)
+                {
+                    bool needed =
+                        (vk == 0x11 && (settings.HotkeyModifiers & VirtualKeys.MOD_CONTROL) != 0) ||
+                        (vk == 0x12 && (settings.HotkeyModifiers & VirtualKeys.MOD_ALT) != 0) ||
+                        (vk == 0x10 && (settings.HotkeyModifiers & VirtualKeys.MOD_SHIFT) != 0) ||
+                        ((vk == 0x5B || vk == 0x5C) && (settings.HotkeyModifiers & VirtualKeys.MOD_WIN) != 0);
+                    if (needed) Native.KeyEvent(vk, false);
+                }
                 Say("触发次数：" + fired + (fired == 1 ? "（通过）" : "（异常）"));
             }
             else
